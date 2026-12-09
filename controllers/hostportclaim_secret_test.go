@@ -95,7 +95,7 @@ func newSecretTestReconciler(t *testing.T, secretRef *hostportv1alpha1.HostPortC
 		},
 	})
 
-	return &HostPortClaimReconciler{Client: cached, Log: logr.Discard(), Scheme: s}, c
+	return &HostPortClaimReconciler{Client: cached, APIReader: c, Log: logr.Discard(), Scheme: s}, c
 }
 
 func getTestSecret(t *testing.T, c client.Client) *corev1.Secret {
@@ -207,5 +207,43 @@ func TestReconcileWithoutSecretRef(t *testing.T) {
 	}
 	if len(secrets.Items) != 0 {
 		t.Fatalf("expected no secrets, got %d", len(secrets.Items))
+	}
+}
+
+func TestReconcileSecretRestoresMissingLabel(t *testing.T) {
+	isController := true
+
+	// owned by the claim, but the label was removed, so the Secret is not in the cache
+	owned := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: testClaimKey.Namespace,
+			Name:      "database-hostport",
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: hostportv1alpha1.GroupVersion.String(),
+				Kind:       "HostPortClaim",
+				Name:       testClaimKey.Name,
+				UID:        "claim-uid",
+				Controller: &isController,
+			}},
+		},
+		Data: map[string][]byte{"port": []byte("1")},
+	}
+
+	secretRef := &hostportv1alpha1.HostPortClaimSecretRef{Name: "database-hostport", Key: "port"}
+	r, c := newSecretTestReconciler(t, secretRef, hostportv1alpha1.HostPortPhaseAllocated, 40042, owned)
+
+	// first reconcile restores the label, second one the data
+	for range 2 {
+		if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: testClaimKey}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	secret := getTestSecret(t, c)
+	if secret.Labels[hostportv1alpha1.HostPortClaimSecretLabel] != "claim-uid" {
+		t.Fatalf("expected claim label to be restored, got %v", secret.Labels)
+	}
+	if len(secret.Data) != 1 || string(secret.Data["port"]) != "40042" {
+		t.Fatalf("expected port=40042, got %v", secret.Data)
 	}
 }

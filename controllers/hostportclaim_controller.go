@@ -40,8 +40,10 @@ import (
 // HostPortClaimReconciler reconciles a HostPortClaim object
 type HostPortClaimReconciler struct {
 	client.Client
-	Log    logr.Logger
-	Scheme *runtime.Scheme
+	// APIReader reads uncached, used for Secrets that are missing from the label filtered cache
+	APIReader client.Reader
+	Log       logr.Logger
+	Scheme    *runtime.Scheme
 }
 
 // +kubebuilder:rbac:groups=hostport.rmb938.com,resources=hostportclaims,verbs=get;list;watch;create;update;patch;delete
@@ -208,8 +210,6 @@ func (r *HostPortClaimReconciler) reconcileSecret(ctx context.Context, hpc *host
 		},
 	}
 
-	// Secrets without the claim label are not in the cache. For those the
-	// create fails with AlreadyExists, so they are never overwritten either.
 	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, secret, func() error {
 		// never take over an existing Secret that is not owned by this claim
 		if len(secret.ResourceVersion) > 0 && metav1.IsControlledBy(secret, hpc) == false {
@@ -227,8 +227,28 @@ func (r *HostPortClaimReconciler) reconcileSecret(ctx context.Context, hpc *host
 
 		return controllerutil.SetControllerReference(hpc, secret, r.Scheme)
 	})
+	if apierrors.IsAlreadyExists(err) == false {
+		return err
+	}
 
-	return err
+	// the Secret exists but is not in the cache because the claim label is missing
+	existing := &corev1.Secret{}
+	err = r.APIReader.Get(ctx, client.ObjectKeyFromObject(secret), existing)
+	if err != nil {
+		return err
+	}
+
+	if metav1.IsControlledBy(existing, hpc) == false {
+		return fmt.Errorf("secret %s/%s already exists and is not owned by HostPortClaim %s", existing.Namespace, existing.Name, hpc.Name)
+	}
+
+	// restore the label, the Secret then shows up in the cache and is reconciled again
+	if existing.Labels == nil {
+		existing.Labels = map[string]string{}
+	}
+	existing.Labels[hostportv1alpha1.HostPortClaimSecretLabel] = string(hpc.UID)
+
+	return r.Update(ctx, existing)
 }
 
 func (r *HostPortClaimReconciler) SetupWithManager(mgr ctrl.Manager) error {
