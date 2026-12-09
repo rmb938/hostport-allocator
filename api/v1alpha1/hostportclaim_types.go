@@ -51,6 +51,22 @@ type HostPortClaimSpec struct {
 	// The binding reference to the HostPort backing this claim
 	// +kubebuilder:validation:Optional
 	HostPortName string `json:"hostPortName"`
+
+	// Optional Secret in the namespace of the claim that contains the allocated host port
+	// +kubebuilder:validation:Optional
+	SecretRef *HostPortClaimSecretRef `json:"secretRef,omitempty"`
+}
+
+// HostPortClaimSecretRef references a Secret that should contain the allocated host port
+type HostPortClaimSecretRef struct {
+	// Name of the Secret in the namespace of the HostPortClaim
+	// +kubebuilder:validation:Required
+	Name string `json:"name"`
+
+	// Key in the Secret data holding the allocated host port
+	// +kubebuilder:validation:Optional
+	// +kubebuilder:default=port
+	Key string `json:"key,omitempty"`
 }
 
 // HostPortClaimStatus defines the observed state of HostPortClaim

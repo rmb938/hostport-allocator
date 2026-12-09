@@ -56,6 +56,21 @@ spec:
               hostPortName:
                 description: The binding reference to the HostPort backing this claim
                 type: string
+              secretRef:
+                description: Optional Secret in the namespace of the claim that contains
+                  the allocated host port
+                properties:
+                  key:
+                    default: port
+                    description: Key in the Secret data holding the allocated host
+                      port
+                    type: string
+                  name:
+                    description: Name of the Secret in the namespace of the HostPortClaim
+                    type: string
+                required:
+                - name
+                type: object
             required:
             - hostPortClassName
             type: object

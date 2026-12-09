@@ -19,6 +19,7 @@ package controllers
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/go-logr/logr"
@@ -45,7 +46,9 @@ type HostPortClaimReconciler struct {
 
 // +kubebuilder:rbac:groups=hostport.rmb938.com,resources=hostportclaims,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=hostport.rmb938.com,resources=hostportclaims/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=hostport.rmb938.com,resources=hostportclaims/finalizers,verbs=update
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update;patch;delete
 
 func (r *HostPortClaimReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	_ = r.Log.WithValues("hostportclaim", req.NamespacedName)
@@ -178,12 +181,54 @@ func (r *HostPortClaimReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		return ctrl.Result{}, nil
 	}
 
+	if hpc.Status.Phase == hostportv1alpha1.HostPortClaimPhaseBound && hpc.Spec.SecretRef != nil {
+		return ctrl.Result{}, r.reconcileSecret(ctx, hpc)
+	}
+
 	return ctrl.Result{}, nil
+}
+
+// reconcileSecret writes the allocated port into the Secret referenced by spec.secretRef
+func (r *HostPortClaimReconciler) reconcileSecret(ctx context.Context, hpc *hostportv1alpha1.HostPortClaim) error {
+	hp := &hostportv1alpha1.HostPort{}
+	err := r.Get(ctx, types.NamespacedName{Name: hpc.Spec.HostPortName}, hp)
+	if err != nil {
+		return err
+	}
+
+	// the HostPort watch requeues the claim once the port is allocated
+	if hp.Status.Phase != hostportv1alpha1.HostPortPhaseAllocated || hp.Status.Port == 0 {
+		return nil
+	}
+
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: hpc.Namespace,
+			Name:      hpc.Spec.SecretRef.Name,
+		},
+	}
+
+	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, secret, func() error {
+		// never take over an existing Secret that is not owned by this claim
+		if len(secret.ResourceVersion) > 0 && metav1.IsControlledBy(secret, hpc) == false {
+			return fmt.Errorf("secret %s/%s already exists and is not owned by HostPortClaim %s", secret.Namespace, secret.Name, hpc.Name)
+		}
+
+		secret.Type = corev1.SecretTypeOpaque
+		secret.Data = map[string][]byte{
+			hpc.Spec.SecretRef.Key: []byte(strconv.Itoa(hp.Status.Port)),
+		}
+
+		return controllerutil.SetControllerReference(hpc, secret, r.Scheme)
+	})
+
+	return err
 }
 
 func (r *HostPortClaimReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&hostportv1alpha1.HostPortClaim{}).
+		Owns(&corev1.Secret{}).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, object client.Object) []reconcile.Request {
 			pod := object.(*corev1.Pod)
 			var req []reconcile.Request
