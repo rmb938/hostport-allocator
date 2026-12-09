@@ -128,6 +128,24 @@ kubectl wait -n hostport-allocator --for=condition=Available --timeout=300s depl
     ```
 1. The `Pod` will now be allocated the `HostPort` created by the `HostPortClaim` and will have an
 environment variable of `MY_HOST_PORT` set to the port that was allocated.
+
+### Exposing the allocated port as a Secret
+
+Set `spec.secretRef` on a `HostPortClaim` to have the allocated port written into a `Secret` in the same namespace.
+The `Secret` is owned by the `HostPortClaim`. An existing `Secret` not owned by the claim is never overwritten.
+
+```yaml
+apiVersion: hostport.rmb938.com/v1alpha1
+kind: HostPortClaim
+metadata:
+  name: database
+  namespace: default
+spec:
+  hostPortClassName: sample
+  secretRef:
+    name: database-hostport
+    key: port # optional, defaults to "port"
+```
    
 ## Development
 
