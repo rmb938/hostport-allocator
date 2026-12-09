@@ -208,12 +208,18 @@ func (r *HostPortClaimReconciler) reconcileSecret(ctx context.Context, hpc *host
 		},
 	}
 
+	// Secrets without the claim label are not in the cache. For those the
+	// create fails with AlreadyExists, so they are never overwritten either.
 	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, secret, func() error {
 		// never take over an existing Secret that is not owned by this claim
 		if len(secret.ResourceVersion) > 0 && metav1.IsControlledBy(secret, hpc) == false {
 			return fmt.Errorf("secret %s/%s already exists and is not owned by HostPortClaim %s", secret.Namespace, secret.Name, hpc.Name)
 		}
 
+		if secret.Labels == nil {
+			secret.Labels = map[string]string{}
+		}
+		secret.Labels[hostportv1alpha1.HostPortClaimSecretLabel] = string(hpc.UID)
 		secret.Type = corev1.SecretTypeOpaque
 		secret.Data = map[string][]byte{
 			hpc.Spec.SecretRef.Key: []byte(strconv.Itoa(hp.Status.Port)),

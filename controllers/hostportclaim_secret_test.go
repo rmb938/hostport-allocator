@@ -24,12 +24,14 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	hostportv1alpha1 "github.com/rmb938/hostport-allocator/api/v1alpha1"
 )
@@ -72,7 +74,28 @@ func newSecretTestReconciler(t *testing.T, secretRef *hostportv1alpha1.HostPortC
 		WithStatusSubresource(&hostportv1alpha1.HostPortClaim{}, &hostportv1alpha1.HostPort{}).
 		Build()
 
-	return &HostPortClaimReconciler{Client: c, Log: logr.Discard(), Scheme: s}, c
+	// behave like the manager cache, which only contains Secrets with the claim label
+	cached := interceptor.NewClient(c, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			secret, ok := obj.(*corev1.Secret)
+			if !ok {
+				return c.Get(ctx, key, obj, opts...)
+			}
+
+			found := &corev1.Secret{}
+			if err := c.Get(ctx, key, found, opts...); err != nil {
+				return err
+			}
+			if _, ok := found.Labels[hostportv1alpha1.HostPortClaimSecretLabel]; !ok {
+				return apierrors.NewNotFound(corev1.Resource("secrets"), key.Name)
+			}
+
+			*secret = *found
+			return nil
+		},
+	})
+
+	return &HostPortClaimReconciler{Client: cached, Log: logr.Discard(), Scheme: s}, c
 }
 
 func getTestSecret(t *testing.T, c client.Client) *corev1.Secret {
@@ -107,6 +130,12 @@ func TestReconcileSecret(t *testing.T) {
 	}
 	if secret.Type != corev1.SecretTypeOpaque {
 		t.Fatalf("expected secret type Opaque, got %s", secret.Type)
+	}
+	if secret.Labels[hostportv1alpha1.HostPortClaimSecretLabel] != "claim-uid" {
+		t.Fatalf("expected claim label, got %v", secret.Labels)
+	}
+	if selector, err := labels.Parse(hostportv1alpha1.HostPortClaimSecretLabel); err != nil || !selector.Matches(labels.Set(secret.Labels)) {
+		t.Fatalf("expected the cache selector to match the secret (err: %v)", err)
 	}
 
 	hpc := &hostportv1alpha1.HostPortClaim{}

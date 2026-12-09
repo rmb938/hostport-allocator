@@ -28,6 +28,9 @@ import (
 var (
 	HostPortPodAnnotationClaimPrefix = "claim." + GroupVersion.Group
 	HostPortPodAnnotationPortPrefix  = "port." + GroupVersion.Group
+
+	// HostPortClaimSecretLabel is set on Secrets managed by a HostPortClaim and holds the claim UID
+	HostPortClaimSecretLabel = GroupVersion.Group + "/claim-uid"
 )
 
 type HostPortClaimStatusPhase string
